@@ -14,8 +14,16 @@ final class StickerViewModel: ObservableObject {
         case finished(LivePhotoResult)
     }
 
+    /// The popups that offer the Unlimited purchase.
+    enum Paywall: Equatable {
+        case dailyLimit
+        case gifLocked
+    }
+
     @Published var stage: Stage = .pickMedia
     @Published var errorMessage: String?
+    @Published var alertTitle = "Something went wrong"
+    @Published var paywall: Paywall?
 
     // Editing
     @Published var player: AVPlayer?
@@ -33,6 +41,8 @@ final class StickerViewModel: ObservableObject {
 
     private var sourceVideoURL: URL?
     private var loopObserver: Any?
+    /// What to carry on with once Unlimited is bought (or an ad is watched).
+    private var afterUnlock: (() -> Void)?
 
     var isBusy: Bool {
         if case .working = stage { return true }
@@ -76,6 +86,15 @@ final class StickerViewModel: ObservableObject {
     private func prepare(fileURL: URL) async {
         do {
             var videoURL = fileURL
+            if TempFiles.isGIF(fileURL) && !PurchaseManager.shared.hasUnlimited {
+                // GIFs are part of Unlimited.
+                stage = .pickMedia
+                afterUnlock = { [weak self] in
+                    Task { await self?.prepare(fileURL: fileURL) }
+                }
+                paywall = .gifLocked
+                return
+            }
             if TempFiles.isGIF(fileURL) {
                 stage = .working("Turning your GIF into a video…")
                 videoURL = try await GIFConverter.makeVideo(fromGIF: fileURL)
@@ -124,7 +143,19 @@ final class StickerViewModel: ObservableObject {
 
     // MARK: Making the Live Photo
 
-    func makeLivePhoto() async {
+    /// The "Make Live Photo" button. Checks the daily limit first.
+    func makeLivePhotoTapped() async {
+        if UsageLimit.shared.canConvert(hasUnlimited: PurchaseManager.shared.hasUnlimited) {
+            await makeLivePhoto()
+        } else {
+            afterUnlock = { [weak self] in
+                Task { await self?.makeLivePhoto() }
+            }
+            paywall = .dailyLimit
+        }
+    }
+
+    private func makeLivePhoto() async {
         guard let sourceVideoURL else { return }
         player?.pause()
         stage = .working("Making your Live Photo…")
@@ -136,6 +167,7 @@ final class StickerViewModel: ObservableObject {
             async let making = LivePhotoMaker.makeLivePhoto(from: sourceVideoURL, timeRange: range)
             await AdsManager.shared.showFullScreenAdIfDue()
             let result = try await making
+            UsageLimit.shared.recordConversion()
             previewLivePhoto = nil
             didSave = false
             stage = .finished(result)
@@ -155,10 +187,50 @@ final class StickerViewModel: ObservableObject {
                 if let livePhoto {
                     self?.previewLivePhoto = livePhoto
                 } else if let error = info[PHLivePhotoInfoErrorKey] as? Error {
-                    self?.errorMessage = "The preview couldn't be shown: \(error.localizedDescription)"
+                    self?.show("Something went wrong", "The preview couldn't be shown: \(error.localizedDescription)")
                 }
             }
         }
+    }
+
+    // MARK: The "Get it / Watch Ad / Later" popup
+
+    func getUnlimited() async {
+        switch await PurchaseManager.shared.buy() {
+        case .purchased:
+            paywall = nil
+            runAfterUnlock()
+        case .cancelled:
+            break
+        case .pending:
+            show("Almost there", "Your purchase is waiting for approval. Unlimited will turn on as soon as it's approved.")
+        case .failed(let message):
+            show("Purchase didn't go through", message)
+        }
+    }
+
+    func watchAd() async {
+        paywall = nil
+        // Give the popup a moment to close before the video appears.
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        if await AdsManager.shared.showRewardedAd() {
+            UsageLimit.shared.unlockForRestOfToday()
+            runAfterUnlock()
+        } else {
+            afterUnlock = nil
+            show("No ad available", "No ad finished, so nothing was unlocked. Please try again in a moment.")
+        }
+    }
+
+    func dismissPaywall() {
+        paywall = nil
+        afterUnlock = nil
+    }
+
+    private func runAfterUnlock() {
+        let next = afterUnlock
+        afterUnlock = nil
+        next?()
     }
 
     // MARK: Saving
@@ -187,7 +259,13 @@ final class StickerViewModel: ObservableObject {
         TempFiles.cleanUp()
     }
 
+    private func show(_ title: String, _ message: String) {
+        alertTitle = title
+        errorMessage = message
+    }
+
     private func fail(_ error: Error) {
+        alertTitle = "Something went wrong"
         errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         if case .working = stage { stage = .pickMedia }
     }

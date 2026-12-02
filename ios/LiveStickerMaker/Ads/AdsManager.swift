@@ -18,6 +18,9 @@ final class AdsManager: NSObject, ObservableObject {
     private var fullScreenAd: InterstitialAd?
     private var isLoadingFullScreenAd = false
     private var livePhotosMade = 0
+    private var rewardedAd: RewardedAd?
+    private var isLoadingRewardedAd = false
+    private var lastRewardedAdAt: Date?
     private var adClosed: CheckedContinuation<Void, Never>?
     private var hasStarted = false
 
@@ -46,6 +49,7 @@ final class AdsManager: NSObject, ObservableObject {
         startGoogleAds()
         canShowAds = true
         loadFullScreenAd()
+        loadRewardedAd()
     }
 
     private func startGoogleAds() {
@@ -93,6 +97,8 @@ final class AdsManager: NSObject, ObservableObject {
     func showFullScreenAdIfDue() async {
         livePhotosMade += 1
         guard canShowAds else { return }
+        // Don't follow a "Watch Ad" video straight away with another ad.
+        if let lastRewardedAdAt, Date().timeIntervalSince(lastRewardedAdAt) < 120 { return }
         guard livePhotosMade % max(1, AdConfig.showFullScreenAdEvery) == 0 else {
             loadFullScreenAd()
             return
@@ -109,10 +115,52 @@ final class AdsManager: NSObject, ObservableObject {
         loadFullScreenAd() // get the next one ready
     }
 
+    // MARK: "Watch Ad" (rewarded) video
+
+    private func loadRewardedAd() {
+        guard canShowAds, rewardedAd == nil, !isLoadingRewardedAd else { return }
+        isLoadingRewardedAd = true
+        Task {
+            defer { isLoadingRewardedAd = false }
+            do {
+                let ad = try await RewardedAd.load(with: AdConfig.rewardedAdUnitID, request: Request())
+                ad.fullScreenContentDelegate = self
+                rewardedAd = ad
+            } catch {
+                print("Rewarded ad didn't load: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Shows the "Watch Ad" video. Returns true if the person watched long enough
+    /// to earn the reward, false if they closed it early or no ad was available.
+    func showRewardedAd() async -> Bool {
+        guard canShowAds, let ad = rewardedAd else {
+            loadRewardedAd()
+            return false
+        }
+        rewardedAd = nil
+        let earned = RewardFlag()
+        await withCheckedContinuation { continuation in
+            adClosed = continuation
+            ad.present(from: nil) {
+                earned.value = true
+            }
+        }
+        lastRewardedAdAt = Date()
+        loadRewardedAd()
+        return earned.value
+    }
+
     fileprivate func fullScreenAdFinished() {
         adClosed?.resume()
         adClosed = nil
     }
+}
+
+/// Remembers whether the reward was earned while the video plays.
+private final class RewardFlag: @unchecked Sendable {
+    var value = false
 }
 
 extension AdsManager: FullScreenContentDelegate {

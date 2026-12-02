@@ -13,6 +13,7 @@
 /* Begin PBXFileReference section */
 		5C1A00000000000000000001 /* LiveStickerMaker.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LiveStickerMaker.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5C1A00000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5C1A000000000000000000FF /* Products.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = Products.storekit; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -48,6 +49,7 @@
 			isa = PBXGroup;
 			children = (
 				5C1A00000000000000000002 /* Info.plist */,
+				5C1A000000000000000000FF /* Products.storekit */,
 			);
 			path = Config;
 			sourceTree = "<group>";

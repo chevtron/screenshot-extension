@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var model = StickerViewModel()
+    @ObservedObject private var purchases = PurchaseManager.shared
+    @ObservedObject private var usage = UsageLimit.shared
     @State private var pickerItem: PhotosPickerItem?
     @State private var showingFileImporter = false
     @State private var showingHelp = false
@@ -24,6 +26,21 @@ struct ContentView: View {
                 }
             }
             .padding()
+            .alert(paywallTitle,
+                   isPresented: Binding(get: { model.paywall != nil },
+                                        set: { if !$0 { model.paywall = nil } })) {
+                Button("Get it – \(purchases.priceText)") {
+                    Task { await model.getUnlimited() }
+                }
+                if model.paywall == .dailyLimit {
+                    Button("Watch Ad") {
+                        Task { await model.watchAd() }
+                    }
+                }
+                Button("Later", role: .cancel) { model.dismissPaywall() }
+            } message: {
+                Text(paywallMessage)
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if showsBanner {
                     BannerAdView()
@@ -51,7 +68,7 @@ struct ContentView: View {
             .sheet(isPresented: $showingHelp) {
                 HelpView()
             }
-            .alert("Something went wrong",
+            .alert(model.alertTitle,
                    isPresented: Binding(get: { model.errorMessage != nil },
                                         set: { if !$0 { model.errorMessage = nil } })) {
                 Button("OK", role: .cancel) { model.errorMessage = nil }
@@ -61,9 +78,13 @@ struct ContentView: View {
             .task {
                 await AdsManager.shared.start()
             }
+            .task {
+                await PurchaseManager.shared.start()
+            }
             .onChange(of: pickerItem) { _, newItem in
                 guard let newItem else { return }
                 Task { await model.load(pickerItem: newItem) }
+                pickerItem = nil // so the same item can be picked again later
             }
             .fileImporter(isPresented: $showingFileImporter,
                           allowedContentTypes: [.movie, .gif],
@@ -74,10 +95,37 @@ struct ContentView: View {
                         Task { await model.load(fileURL: url) }
                     }
                 case .failure(let error):
+                    model.alertTitle = "Something went wrong"
                     model.errorMessage = error.localizedDescription
                 }
             }
         }
+    }
+
+    private var paywallTitle: String {
+        model.paywall == .dailyLimit ? "Daily limit reached" : "GIFs are part of Unlimited"
+    }
+
+    private var paywallMessage: String {
+        if model.paywall == .dailyLimit {
+            return "You've made your \(UsageLimit.freePerDay) free Live Photos for today. Watch a short ad to keep going for the rest of today, or get Unlimited for a one-time \(purchases.priceText)."
+        }
+        return "Turn GIFs into Live Photos, and make as many as you like every day. One-time \(purchases.priceText), yours to keep."
+    }
+
+    /// "4 of 5 free left today", or a tick if there's no limit.
+    private var usageLine: some View {
+        Group {
+            if purchases.hasUnlimited {
+                Label("Unlimited", systemImage: "checkmark.seal.fill")
+            } else if usage.unlockedByAdToday {
+                Label("Unlocked for the rest of today", systemImage: "checkmark.circle.fill")
+            } else {
+                Text("Free Live Photos left today: \(usage.freeLeftToday) of \(UsageLimit.freePerDay)")
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.tint)
     }
 
     /// Banners go on the first two screens only, so the finished sticker screen stays clean.
@@ -118,9 +166,14 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .controlSize(.large)
 
-            Text("Tip: GIFs saved from the web usually live in Files or Photos.")
+            usageLine
+
+            Text(purchases.hasUnlimited
+                 ? "Tip: GIFs saved from the web usually live in Files or Photos."
+                 : "Videos are free. GIFs need Unlimited (one-time \(purchases.priceText)).")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             Spacer()
         }
         .frame(maxWidth: 500)
@@ -166,8 +219,10 @@ struct ContentView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
+                usageLine
+
                 Button {
-                    Task { await model.makeLivePhoto() }
+                    Task { await model.makeLivePhotoTapped() }
                 } label: {
                     Label("Make Live Photo", systemImage: "livephoto")
                         .frame(maxWidth: .infinity)
@@ -267,6 +322,8 @@ struct StickerSteps: View {
 private struct HelpView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var ads = AdsManager.shared
+    @ObservedObject private var purchases = PurchaseManager.shared
+    @State private var storeMessage: String?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -276,6 +333,36 @@ private struct HelpView: View {
                     Text("Tips for good stickers")
                         .font(.headline)
                     Text("• A single subject on a plain background works best.\n• Keep the subject fully in view the whole time.\n• Short clips (2–3 seconds) make the smoothest stickers.")
+                    Text("Unlimited")
+                        .font(.headline)
+                    if purchases.hasUnlimited {
+                        Label("You have Unlimited. Thank you!", systemImage: "checkmark.seal.fill")
+                    } else {
+                        Text("Make Live Photos from GIFs, and as many as you like every day. One-time \(purchases.priceText).")
+                        Button("Get Unlimited – \(purchases.priceText)") {
+                            Task {
+                                switch await purchases.buy() {
+                                case .purchased: storeMessage = "Unlimited is unlocked. Enjoy!"
+                                case .cancelled: storeMessage = nil
+                                case .pending: storeMessage = "Your purchase is waiting for approval."
+                                case .failed(let message): storeMessage = message
+                                }
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Button("Restore Purchases") {
+                        Task {
+                            storeMessage = await purchases.restore()
+                                ? "Unlimited is unlocked on this device."
+                                : "No earlier Unlimited purchase was found for this Apple Account."
+                        }
+                    }
+                    if let storeMessage {
+                        Text(storeMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     if ads.isPrivacyOptionsRequired {
                         Button("Ad Privacy Choices") {
                             Task { await ads.showPrivacyOptions() }
