@@ -59,3 +59,21 @@ Temporary Items
 .apdisk
 /promotional/
 *.zip
+
+# Xcode
+xcuserdata/
+*.xcuserstate
+DerivedData/
+
+# Android / Gradle
+.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.kotlin/
+android/**/.idea/
+*.apk
+*.aab
+*.jks
+*.keystore
+LiveStickerMaker.zip
