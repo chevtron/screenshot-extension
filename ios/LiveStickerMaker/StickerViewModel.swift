@@ -128,10 +128,14 @@ final class StickerViewModel: ObservableObject {
         guard let sourceVideoURL else { return }
         player?.pause()
         stage = .working("Making your Live Photo…")
+        let range = CMTimeRange(start: CMTime(seconds: clipStart, preferredTimescale: 600),
+                                duration: CMTime(seconds: min(clipLength, sourceDuration), preferredTimescale: 600))
         do {
-            let range = CMTimeRange(start: CMTime(seconds: clipStart, preferredTimescale: 600),
-                                    duration: CMTime(seconds: min(clipLength, sourceDuration), preferredTimescale: 600))
-            let result = try await LivePhotoMaker.makeLivePhoto(from: sourceVideoURL, timeRange: range)
+            // Start making the Live Photo, and show the full-screen ad (if it's
+            // time for one) at the same time, so the ad fills the wait.
+            async let making = LivePhotoMaker.makeLivePhoto(from: sourceVideoURL, timeRange: range)
+            await AdsManager.shared.showFullScreenAdIfDue()
+            let result = try await making
             previewLivePhoto = nil
             didSave = false
             stage = .finished(result)

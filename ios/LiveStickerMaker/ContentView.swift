@@ -24,6 +24,11 @@ struct ContentView: View {
                 }
             }
             .padding()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showsBanner {
+                    BannerAdView()
+                }
+            }
             .navigationTitle("Live Sticker Maker")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -53,6 +58,9 @@ struct ContentView: View {
             } message: {
                 Text(model.errorMessage ?? "")
             }
+            .task {
+                await AdsManager.shared.start()
+            }
             .onChange(of: pickerItem) { _, newItem in
                 guard let newItem else { return }
                 Task { await model.load(pickerItem: newItem) }
@@ -69,6 +77,14 @@ struct ContentView: View {
                     model.errorMessage = error.localizedDescription
                 }
             }
+        }
+    }
+
+    /// Banners go on the first two screens only, so the finished sticker screen stays clean.
+    private var showsBanner: Bool {
+        switch model.stage {
+        case .pickMedia, .editing: return true
+        case .working, .finished: return false
         }
     }
 
@@ -250,6 +266,7 @@ struct StickerSteps: View {
 
 private struct HelpView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var ads = AdsManager.shared
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -259,6 +276,11 @@ private struct HelpView: View {
                     Text("Tips for good stickers")
                         .font(.headline)
                     Text("• A single subject on a plain background works best.\n• Keep the subject fully in view the whole time.\n• Short clips (2–3 seconds) make the smoothest stickers.")
+                    if ads.isPrivacyOptionsRequired {
+                        Button("Ad Privacy Choices") {
+                            Task { await ads.showPrivacyOptions() }
+                        }
+                    }
                 }
                 .padding()
             }
